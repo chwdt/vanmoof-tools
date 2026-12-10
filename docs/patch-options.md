@@ -3,7 +3,7 @@
 Detailed write-ups for the `patch` options: the SIM prefix check,
 where the modem talks to, what it reports, and what the bike believes
 about its own wheels. The tool overview, the usage line and the full
-option list live in the [README](README.md#patch).
+option list live in the [README](../README.md#patch).
 
 ### Accepting any SIM card (`-s`)
 
