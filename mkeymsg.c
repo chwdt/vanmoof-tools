@@ -476,23 +476,12 @@ hex_dump(const uint8_t *buf, size_t len)
 /* The wire key-id word of write-record and bulk-import messages is an
  * opaque record selector: the id a client later claims in the 0x5502
  * handshake and the upsert's lookup key. The firmware attaches no role
- * names to it, and it is not a slot index (records store it, slots are
- * positions). Observed on live bikes: id 1 carries the owner app's
- * credential with the full ride mask 0x3FE, id 2 a dormant record with
- * mask 0, and bike-share invitations issued through the getBikeMessages
- * API rotate the record at id 3 with a scoped mask (0x1F4 seen).
+ * meaning to it, so the decoder prints ids raw and derives every
+ * human label from the permission mask alone (perm_class below).
+ * Observed correlations (id 1 carried mask 0x3FE, bike-share
+ * invitations rotate id 3 with mask 0x1F4) are exactly that:
+ * correlations on one bike, not id semantics.
  */
-static const char *
-keyid_name(uint32_t id)
-{
-	switch (id & 0xffff) {
-	case 0:		return "synthesised OWNER_PERMS default (unprovisioned)";
-	case 1:		return "observed as the owner app credential";
-	case 2:		return "observed dormant (mask 0)";
-	case 3:		return "observed as the bike-share credential";
-	default:	return "unknown id";
-	}
-}
 
 /* ---- key resolution ------------------------------------------------ */
 
@@ -597,14 +586,14 @@ status_name(uint8_t status)
 	}
 }
 
-/* Print a permission mask bit by bit, with the meaning each bit has in
- * the bleware GATT registry (1.4.01/2.4.01, service table 0x2A2F8).
- * The enforcement differs per direction and is asymmetrical, a firmware
- * bug (security finding S3): the write gate reads the requirement as
- * one byte (entry[0x14]) and compares it against the runtime mask, so
- * only the bits up to 0x80 gate writes; the read gate compares the
- * full requirement u32 (at entry+0x10) against the 32-bit runtime
- * mask, so 0x100 gates reads for real. */
+/* Print the set bits of a permission mask, one line per bit, with the
+ * meaning each bit carries in the GATT registry. The enforcement is
+ * asymmetrical, a firmware bug (security finding S3): the write gate
+ * reads the requirement as one byte (entry[0x14]) and compares it
+ * against the runtime mask, so only the bits up to 0x80 gate writes;
+ * the read gate compares the full requirement u32 (entry+0x10), so
+ * 0x100 gates reads for real. Purely an interpretation aid: the mask
+ * value itself is printed by the caller as a wire field. */
 static void
 print_perm_bits(uint32_t m)
 {
@@ -625,121 +614,181 @@ print_perm_bits(uint32_t m)
 
 	for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
 		if (m & table[i].bit) {
-			printf("  perm     : 0x%03X  %s%s\n", table[i].bit,
-			    table[i].meaning, i < 8 ? "" : "");
+			printf("    bit 0x%03X  %s\n", table[i].bit,
+			    table[i].meaning);
 			printed = 1;
 		}
 	}
 	if (m & 0x100u) {
-		printf("  perm     : 0x100  settings gate (ride settings, "
-		    "wheel, modem, sounds, lights, factory test, logs): "
-		    "never enforced on writes (byte-load bug), enforced on "
-		    "reads\n");
+		printf("    bit 0x100  settings bucket (ride settings, "
+		    "wheel, modem, sounds, lights, factory test, logs); "
+		    "never enforced on writes (byte-load bug), enforced "
+		    "on reads\n");
 		printed = 1;
 	}
 	if (m & 0xfffffe00u) {
-		printf("  perm     : reserved bits, unused by any registry "
-		    "entry (only the dead 0x5573 entry wants 0xFFFFFFFF):");
+		printf("    reserved  :");
 		for (int b = 10; b < 32; b++) {
 			if (m & (1u << b))
 				printf(" 0x%03X", 1u << b);
 		}
-		printf("\n");
+		printf(" (required by nothing; only the dead 0x5573 entry "
+		    "wants 0xFFFFFFFF)\n");
 		printed = 1;
 	}
 	if (!printed)
-		printf("  perm     : none (dormant)\n");
+		printf("    (no permission bits set)\n");
+}
+
+/* Classify a permission mask by what it actually grants. The enforced
+ * distinctions in the registry are the backup-code bit (0x002), the
+ * firmware-update bit (0x008) and the lock-related bits; key ids mean
+ * nothing the firmware checks, so this is the only honest basis for
+ * a label. */
+static const char *
+perm_class(uint32_t m)
+{
+	int backup = (m & 0x002) != 0;
+	int update = (m & 0x008) != 0;
+
+	if (m == 0)
+		return "no gated rights (dormant)";
+	if (m == 0xffffffffu)
+		return "everything (the unprovisioned default mask)";
+	if (backup && update)
+		return "full: backup code and firmware update included";
+	if (backup)
+		return "partial: backup code, no firmware update";
+	if (update)
+		return "partial: firmware update, no backup code";
+	return "rider: no backup code, no firmware update";
 }
 
 /* ---- plaintext parse (decode) -------------------------------------- */
 
-/* a points at the first argument byte; arglen is p[6]; plen_final is the
- * payload length of the final fragment (what the firmware computes its
- * record and forward counts from), assumed_len the assembled size. */
+/* Big-endian u32 helper for the wire key-id and mask words. */
+static uint32_t
+be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* a points at the first argument byte; arglen is p[6]; plen_final is
+ * the payload length of the final fragment (what the firmware
+ * computes its record and forward counts from). Output is split into
+ * the fields exactly as they sit on the wire, followed by an
+ * interpretation block: nothing the firmware itself decides, just the
+ * human reading of those values. */
 static void
 print_args(uint16_t subcmd, const uint8_t *a, size_t plen_final,
     unsigned arglen)
 {
+	uint32_t k32, p32;
+
 	switch (subcmd) {
 	case 1:
 		if (arglen < 24) {
-			printf("  args     : (truncated: %u of 24 bytes)\n",
+			printf("  fields    : (truncated: %u of 24 bytes)\n",
 			    arglen);
 			break;
 		}
-		hex_line("  payload  : ", a, 16);
-		hex_line("  key-id   : ", a + 16, 4);
-		printf("  key u32  : 0x%08X (%s; persisted byte reversed, "
-		    "wire BE word)\n",
-		    (unsigned)((a[16] << 24) | (a[17] << 16) | (a[18] << 8) |
-		    a[19]),
-		    keyid_name((uint32_t)((a[16] << 24) | (a[17] << 16) |
-		    (a[18] << 8) | a[19])));
-		hex_line("  perms    : ", a + 20, 4);
-		printf("  perm u32 : 0x%08X (same byte reversal; the upsert "
-		    "stamps its own UKEY record tag)\n",
-		    (unsigned)((a[20] << 24) | (a[21] << 16) | (a[22] << 8) |
-		    a[23]));
-		print_perm_bits((uint32_t)((a[20] << 24) | (a[21] << 16) |
-		    (a[22] << 8) | a[23]));
+		k32 = be32(a + 16);
+		p32 = be32(a + 20);
+		printf("  fields (wire order, 24 bytes):\n");
+		hex_line("    payload : ", a, 16);
+		hex_line("    key-id  : ", a + 16, 4);
+		hex_line("    perms   : ", a + 20, 4);
+		printf("  interpretation:\n");
+		printf("    key-id u32  : 0x%08X (persisted byte reversed; "
+		    "any role is not encoded in the id)\n", k32);
+		printf("    perm u32    : 0x%08X (persists byte reversed at "
+		    "record +0x14; the upsert stamps its own UKEY tag)\n",
+		    p32);
+		print_perm_bits(p32);
+		printf("    class       : %s\n", perm_class(p32));
 		break;
 	case 2:
-		hex_line("  new mfg key: ", a, arglen < 16 ? arglen : 16);
+		printf("  fields (wire order, %u bytes):\n", arglen);
+		hex_line("    new mkey : ", a, arglen < 16 ? arglen : 16);
+		printf("  interpretation:\n");
+		printf("    replaces the slot 0x7E manufacturing key (tag "
+		    "MKEY, fresh CRC); anyone holding only the old key is "
+		    "locked out of this channel after the next reboot\n");
 		break;
 	case 3:
-		printf("  delete key: 0x%08X (%s)\n",
-		    (unsigned)((a[0] << 24) | (a[1] << 16) | (a[2] << 8) |
-		    a[3]),
-		    keyid_name((uint32_t)((a[0] << 24) | (a[1] << 16) |
-		    (a[2] << 8) | a[3])));
+		printf("  fields (wire order, 4 bytes):\n");
+		hex_line("    key     : ", a, 4);
+		printf("  interpretation:\n");
+		printf("    key-id u32  : 0x%08X (the record claimed by "
+		    "this id is scrubbed; its mask was never part of this "
+		    "message)\n", be32(a));
 		break;
 	case 4:
-		printf("  args     : none expected\n");
+		printf("  fields    : none expected\n");
 		break;
 	case 5:
-		printf("  fwd byte : 0x%02X (to inter-module cmd 0x5562)\n",
-		    a[0]);
+		printf("  fields (wire order, 1 byte):\n");
+		hex_line("    byte    : ", a, 1);
+		printf("  interpretation:\n");
+		printf("    forwarded to inter-module command 0x5562 "
+		    "(alarm arm state)\n");
 		break;
 	case 6:
-		printf("  args     : none (erases the whole 4 KB secrets "
-		    "sector)\n");
+		printf("  fields    : none\n");
+		printf("  interpretation:\n");
+		printf("    erases the whole 4 KB secrets sector; the "
+		    "firmware synthesises the default OWNER_PERMS record "
+		    "until something is provisioned again\n");
 		break;
 	case 7: {
 		size_t n = (plen_final - 9) / 24;
 
-		printf("  records  : %zu (derived from the final fragment "
+		printf("  fields    : %zu records at 24 bytes each (record "
+		    "count derived by the firmware from the final fragment "
 		    "length %zu; crc_len says %u bytes = %zu records)\n",
 		    n, plen_final, arglen, ((size_t)arglen + 23) / 24);
 		for (size_t i = 0; i < n; i++) {
 			const uint8_t *r = a + i * 24;
 
-			if ((i + 1) * 24 > arglen) {
-				printf("  record %zu : beyond the CRC-protected "
-				    "area (read as padding)\n", i);
-				break;
-			}
-			printf("  record %zu :\n", i);
+			printf("  record %zu, fields (wire order, 24 bytes):\n",
+			    i);
 			hex_line("    payload : ", r, 16);
 			hex_line("    key-id  : ", r + 16, 4);
-			printf("    key u32 : 0x%08X (%s)\n",
-			    (unsigned)((r[16] << 24) | (r[17] << 16) |
-			    (r[18] << 8) | r[19]),
-			    keyid_name((uint32_t)((r[16] << 24) |
-			    (r[17] << 16) | (r[18] << 8) | r[19])));
 			hex_line("    perms   : ", r + 20, 4);
+		}
+		printf("  interpretation:\n");
+		for (size_t i = 0; i < n; i++) {
+			const uint8_t *r = a + i * 24;
+			uint32_t mask = be32(r + 20);
+
+			if ((i + 1) * 24 > arglen) {
+				printf("    record %zu   : beyond the "
+				    "CRC-protected area (read as padding)\n",
+				    i);
+				break;
+			}
+			printf("    record %zu key-id u32: 0x%08X, perm "
+			    "u32 0x%08X, %s\n", i, be32(r + 16), mask,
+			    perm_class(mask));
 		}
 		break;
 	}
 	case 8:
-		printf("  module cmd: 0x%04X\n", (a[0] << 8) | a[1]);
+		printf("  fields (wire order, %u bytes):\n", arglen);
+		hex_line("    cmd     : ", a, arglen < 2 ? arglen : 2);
 		if (arglen > 2)
-			hex_line("  data     : ", a + 2, arglen - 2);
-		printf("  note     : firmware forwards (%zu - 2) = %zu bytes "
-		    "starting at the data offset, straight through CRC and "
-		    "padding (OEM quirk)\n", plen_final, plen_final - 2);
+			hex_line("    data    : ", a + 2, arglen - 2);
+		printf("  interpretation:\n");
+		printf("    module cmd  : 0x%04X\n", (a[0] << 8) | a[1]);
+		printf("    forward len : %zu bytes starting at the data "
+		    "offset, straight through CRC and padding (OEM "
+		    "quirk)\n", plen_final - 2);
 		break;
 	default:
-		hex_line("  args     : ", a, arglen);
+		printf("  fields (wire order, %u bytes, unknown sub-command):\n",
+		    arglen);
+		hex_line("    args    : ", a, arglen);
 		break;
 	}
 }
