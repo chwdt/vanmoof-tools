@@ -39,13 +39,42 @@ crc32: crc32.o
 patch: patch.o
 patch-dump: patch-dump.o
 ble-patch: ble-patch.o
-ble-merge: ble-merge.o
+
+# mkeymsg and ble-merge build on the src/ layout: sources under
+# src/<tool>/, objects under obj/<tool>/, binary in bin/. The original
+# target names stay valid as aliases. The other tools keep building at
+# the repo root until they move; each then gets a folder of this shape
+# under src/.
+MKSRC  = src/mkey
+MKOBJS = $(patsubst $(MKSRC)/%.c,obj/mkey/%.o,$(wildcard $(MKSRC)/*.c))
+
+obj/mkey/%.o: $(MKSRC)/%.c $(wildcard $(MKSRC)/*.h)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -I$(MKSRC) -c $< -o $@
+
+bin/mkeymsg: $(MKOBJS)
+	@mkdir -p $(@D)
+	$(CC) $(LDFLAGS) -o $@ $(MKOBJS) $(LDLIBS)
+
+mkeymsg: bin/mkeymsg
+
+BMSRC  = src/blemerge
+BMOBJS = $(patsubst $(BMSRC)/%.c,obj/blemerge/%.o,$(wildcard $(BMSRC)/*.c))
+
+obj/blemerge/%.o: $(BMSRC)/%.c $(wildcard $(BMSRC)/*.h)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -I$(BMSRC) -c $< -o $@
+
+bin/ble-merge: $(BMOBJS)
+	@mkdir -p $(@D)
+	$(CC) $(LDFLAGS) -o $@ $(BMOBJS) $(LDLIBS)
+
+ble-merge: bin/ble-merge
 
 pack.o: pack.c pack.h ware.h endian_compat.h
 unpack.o: unpack.c pack.h ware.h endian_compat.h
 crc32.o: crc32.c ware.h endian_compat.h
 patch.o: patch.c ware.h endian_compat.h
-ble-merge.o: ble-merge.c
 
 ble-patch.o: ble-patch.c ware.h endian_compat.h keys1.hex keys2.hex
 	$(eval SYSTEM_PUTCHAR1=$(shell $(CROSS)nm keys1 | grep System_putchar | cut -d' ' -f1))
@@ -109,4 +138,4 @@ check-arm:
 .PHONY: all clean check-arm
 
 clean:
-	rm -f *.o unpack crc32 patch patch-dump ble-merge backupcode.elf backupcode.bin
+	rm -rf bin obj
