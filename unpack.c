@@ -1,10 +1,13 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <inttypes.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 #include "endian_compat.h"
 
@@ -14,6 +17,9 @@
 
 #include "pack.h"
 #include "ware.h"
+
+#include "cbor.h"
+#include "cose.h"
 
 static char *progname;
 static int human = 0;
@@ -206,6 +212,20 @@ main(int argc, char **argv)
 			fprintf(stderr, "%s: chdir(%s): %s\n", progname, outdir, strerror(errno));
 			exit(1);
 		}
+	}
+
+	{
+		uint8_t peek;
+		if (read(fd, &peek, 1) == 1 && peek == ((6 << 5) | CBOR_TAG_COSE_SIGN1)) {
+			int rc;
+			lseek(fd, 0, SEEK_SET);
+			rc = cose_unpack(fd, &st, packfile, list_only, human, progname);
+			if (rc >= 0) {
+				close(fd);
+				return rc;
+			}
+		}
+		lseek(fd, 0, SEEK_SET);
 	}
 
 retry:

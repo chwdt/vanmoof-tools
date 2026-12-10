@@ -31,10 +31,21 @@ BACKUP_CODE ?= 123
 # post-build envelope crc/length stamper: reuse crc32's own ware_crc (crc32 -w).
 STAMP ?= ./crc32 -w
 
-all: pack unpack crc32 patch patch-dump ble-patch ble-merge
+all: pack unpack crc32 patch patch-dump ble-patch ble-merge mkeymsg shadowdump.bin
+
+# unpack links the generic CBOR decoder and the COSE_Sign1 image parser
+# from src/cbor/ (unpack itself still lives at the repo root for now).
+CBSRC  = src/cbor
+CBOBJS = $(patsubst $(CBSRC)/%.c,obj/cbor/%.o,$(wildcard $(CBSRC)/*.c))
+
+obj/cbor/%.o: $(CBSRC)/%.c $(wildcard $(CBSRC)/*.h)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -I$(CBSRC) -c $< -o $@
+
+unpack: unpack.o $(CBOBJS)
+	$(CC) $(LDFLAGS) -o $@ unpack.o $(CBOBJS) $(LDLIBS)
 
 pack: pack.o
-unpack: unpack.o
 crc32: crc32.o
 patch: patch.o
 patch-dump: patch-dump.o
@@ -44,7 +55,9 @@ ble-patch: ble-patch.o
 # src/<tool>/, objects under obj/<tool>/, binary in bin/. The original
 # target names stay valid as aliases. The other tools keep building at
 # the repo root until they move; each then gets a folder of this shape
-# under src/.
+# under src/. src/cbor/ is different: it is a shared module (generic
+# CBOR decoder + COSE_Sign1 image parser) linked into unpack rather
+# than a standalone tool.
 MKSRC  = src/mkey
 MKOBJS = $(patsubst $(MKSRC)/%.c,obj/mkey/%.o,$(wildcard $(MKSRC)/*.c))
 
@@ -93,7 +106,8 @@ bin/backupcode.bin: bin/backupcode.elf crc32
 backupcode.bin: bin/backupcode.bin
 
 pack.o: pack.c pack.h ware.h endian_compat.h
-unpack.o: unpack.c pack.h ware.h endian_compat.h
+unpack.o: unpack.c pack.h ware.h endian_compat.h src/cbor/cbor.h src/cbor/cose.h
+	$(CC) $(CFLAGS) -I$(CBSRC) -o $@ -c $<
 crc32.o: crc32.c ware.h endian_compat.h
 patch.o: patch.c ware.h endian_compat.h
 
