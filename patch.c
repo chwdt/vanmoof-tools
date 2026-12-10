@@ -18,14 +18,17 @@ static char *progname;
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-v] [-f <fake-version>] [-m <model>] [-w <wheel>] [-e <soc>] [-g] [-n] [-s] [-c] [-a <apn>] [-b <bikecomm-host>] [-u <ublox-host>] <binfile>\n\n", progname);
+	fprintf(stderr, "usage: %s [-v] [-f <fake-version>] [-m <model>] [-w <wheel>] [-e <soc>] [-g] [-n] [-s] [-c] [-a <apn>] [-b <bikecomm-host>] [-u <ublox-host>] [-o <outfile>] <binfile>\n\n", progname);
+	fprintf(stderr, "Options:\n");
+	fprintf(stderr, "-o <outfile>:\twrite the patched image to <outfile> and leave <binfile> untouched\n");
+	fprintf(stderr, "-v:\t\tverbose output\n\n");
 	fprintf(stderr, "Change options:\n");
 	fprintf(stderr, "-f <1.0.0>:\tSet version\tFormat: <major>.<minor>.<patch>\n");
 	fprintf(stderr, "-m <3,1,1>:\tSet Model\tFormat: <model (3|4)>,<shifter (0|1)>,<display (0|1)>\n");
 	fprintf(stderr, "-w <28>:\tSet Wheelsize\tFormat: <inch (24|28)> - 24 for X3/X4, 28 for S3/S4\n");
 	fprintf(stderr, "\nInhibit errors:\n");
 	fprintf(stderr, "-e <1..90>\t(error 21) State Of Charge in %% -> set to 80 if powersupply voltage is lowered\n");
-	fprintf(stderr, "-g:\t\t(error 54-58) disable the GSM modem completely\n");
+	fprintf(stderr, "-g:\t\t(error 54-58) disable the GSM modem completely (the -n, -s and -c patches are not applied)\n");
 	fprintf(stderr, "-n:\t\t(error 54) do not flag if no SIM is detected\n");
 	fprintf(stderr, "-s:\t\t(error 56) disable ICCID check and accept any SIM card\n");
 	fprintf(stderr, "-c:\t\t(error 57) do not flag an unreadable SIM as an error\n\n");
@@ -530,8 +533,9 @@ static const patch_t patch_sim_detect_1_9_3 = {
  * never called, so the rails are never enabled and not one AT command is sent:
  * no registration, no SMS, no HTTP, no location reporting.
  *
- * Note this is the same gate PATCHSET_FLAG_SIMDET forces the other way, so the
- * two options are mutually exclusive and main() rejects the combination.
+ * Note this is the same gate PATCHSET_FLAG_SIMDET forces the other way, and
+ * with the modem parked in IDLE nothing the SIM, SIMDET and SIMREAD patches
+ * touch can ever run, so main() drops those flags when MODEMOFF is set.
  */
 static const patch_t patch_modem_off_1_9_3 = {
 	"Modem disabled",
@@ -858,6 +862,9 @@ typedef struct {
 #define PATCHSET_FLAG_APN	(1 << 8)
 #define PATCHSET_FLAG_UBLOX	(1 << 9)
 #define PATCHSET_FLAG_BIKECOMM	(1 << 10)
+
+#define MODEM_PATCH_MASK	(PATCHSET_FLAG_SIM | PATCHSET_FLAG_SIMDET | \
+				 PATCHSET_FLAG_SIMREAD)
 
 static patchset_t patchset_1_9_3 = {
 	"Apr 30 2025",
@@ -1276,6 +1283,43 @@ static void apply_patches(void *data, const patchset_t *set, int verbose)
 	}
 }
 
+/*
+ * Copy size bytes from in_fd to out_fd, so the patch can mmap and modify the
+ * copy instead of the original and leave <binfile> untouched (-o <outfile>).
+ */
+static void copy_to_output(int in_fd, int out_fd, const char *filename,
+	const char *outfile, off_t size)
+{
+	char buf[16384];
+	off_t copied = 0;
+
+	while (copied < size) {
+		ssize_t n = read(in_fd, buf, sizeof(buf));
+
+		if (n < 0) {
+			fprintf(stderr, "%s: read(%s): %s\n", progname, filename, strerror(errno));
+			exit(1);
+		}
+		if (n == 0) {
+			fprintf(stderr, "%s: %s: short read\n", progname, filename);
+			exit(1);
+		}
+
+		ssize_t written = 0;
+		while (written < n) {
+			ssize_t w = write(out_fd, buf + written, n - written);
+
+			if (w < 0) {
+				fprintf(stderr, "%s: write(%s): %s\n", progname, outfile, strerror(errno));
+				exit(1);
+			}
+			written += w;
+		}
+
+		copied += n;
+	}
+}
+
 int main(int argc, char** argv)
 {
 	char *fake_version = NULL;
@@ -1285,6 +1329,7 @@ int main(int argc, char** argv)
 	char *apn = NULL;
 	char *ublox_host = NULL;
 	char *bikecomm_host = NULL;
+	char *outfile = NULL;
 	uint32_t flags = 0;
 	int verbose = 0;
 	int opt;
@@ -1295,7 +1340,7 @@ int main(int argc, char** argv)
 	else
 		progname = argv[0];
 
-	while ((opt = getopt(argc, argv, "a:b:ce:f:gm:nsu:vw:")) != -1) {
+	while ((opt = getopt(argc, argv, "a:b:ce:f:gm:no:su:vw:")) != -1) {
 		switch (opt) {
 			case 'a':
 				apn = optarg;
@@ -1321,6 +1366,9 @@ int main(int argc, char** argv)
 			case 'n':
 				flags |= PATCHSET_FLAG_SIMDET;
 				break;
+			case 'o':
+				outfile = optarg;
+				break;
 			case 's':
 				flags |= PATCHSET_FLAG_SIM;
 				break;
@@ -1342,10 +1390,14 @@ int main(int argc, char** argv)
 		usage();
 	}
 
-	/* Both rewrite the same SIM-detect gate, in opposite directions. */
-	if ((flags & PATCHSET_FLAG_MODEMOFF) && (flags & PATCHSET_FLAG_SIMDET)) {
-		fprintf(stderr, "%s: -g and -n are mutually exclusive\n", progname);
-		exit(1);
+	/*
+	 * With the modem disabled nothing the SIM, SIMDET and SIMREAD patches
+	 * touch can ever run, and -g and -n rewrite the same SIM-detect gate
+	 * in opposite directions, so -g wins and the others are not applied.
+	 */
+	if ((flags & PATCHSET_FLAG_MODEMOFF) && (flags & MODEM_PATCH_MASK)) {
+		fprintf(stderr, "%s: note: -g set, the -s, -n and -c patches are not applied\n", progname);
+		flags &= ~MODEM_PATCH_MASK;
 	}
 
 	char *filename = argv[optind];
@@ -1385,7 +1437,7 @@ int main(int argc, char** argv)
 		flags |= PATCHSET_FLAG_BIKECOMM;
 	}
 
-	int fd = open(filename, O_RDWR);
+	int fd = open(filename, outfile ? O_RDONLY : O_RDWR);
 	if (fd < 0) {
 		fprintf(stderr, "%s: open(%s): %s\n", progname, filename, strerror(errno));
 		exit(1);
@@ -1397,13 +1449,56 @@ int main(int argc, char** argv)
 		exit(1);
 	}
 
-	void *data = mmap(NULL, st.st_size, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+	int map_fd = fd;
+
+	if (outfile) {
+		/* Do not create the copy before knowing it is a ware file. */
+		vanmoof_ware_t probe;
+
+		if (pread(fd, &probe, sizeof(probe), 0) != sizeof(probe)) {
+			fprintf(stderr, "%s: read(%s): %s\n", progname, filename, strerror(errno));
+			exit(1);
+		}
+		if (le32toh(probe.magic) != WARE_MAGIC) {
+			fprintf(stderr, "%s: Not a vanmoof ware file\n", filename);
+			exit(1);
+		}
+
+		map_fd = open(outfile, O_RDWR | O_CREAT, 0666);
+		if (map_fd < 0) {
+			fprintf(stderr, "%s: open(%s): %s\n", progname, outfile, strerror(errno));
+			exit(1);
+		}
+
+		/* -o leaves the input untouched, also when both name the same
+		 * file: compare the inodes before the copy empties anything. */
+		struct stat ost;
+		if (fstat(map_fd, &ost) < 0) {
+			fprintf(stderr, "%s: stat(%s): %s\n", progname, outfile, strerror(errno));
+			exit(1);
+		}
+		if ((ost.st_dev == st.st_dev) && (ost.st_ino == st.st_ino)) {
+			fprintf(stderr, "%s: -o %s: refusing to overwrite the input file\n", progname, outfile);
+			exit(1);
+		}
+		if (ftruncate(map_fd, 0) < 0) {
+			fprintf(stderr, "%s: truncate(%s): %s\n", progname, outfile, strerror(errno));
+			exit(1);
+		}
+
+		copy_to_output(fd, map_fd, filename, outfile, st.st_size);
+	}
+
+	void *data = mmap(NULL, st.st_size, PROT_READ|PROT_WRITE, MAP_SHARED, map_fd, 0);
 	if (data == (void *)-1) {
-		fprintf(stderr, "%s: mmap(%s): %s\n", progname, filename, strerror(errno));
+		fprintf(stderr, "%s: mmap(%s): %s\n", progname, outfile ? outfile : filename, strerror(errno));
 		exit(1);
 	}
 
 	close(fd);
+	if (map_fd != fd) {
+		close(map_fd);
+	}
 
 	vanmoof_ware_t ware;
 	memcpy(&ware, data, sizeof(ware));
@@ -1471,6 +1566,10 @@ int main(int argc, char** argv)
 	}
 
 	munmap(data, st.st_size);
+
+	if (outfile) {
+		printf("%s: patched image written to %s\n", progname, outfile);
+	}
 
 	return 0;
 }

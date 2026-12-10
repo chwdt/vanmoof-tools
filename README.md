@@ -132,19 +132,20 @@ With `-w` the tool **finalises** an application ware (magic `0xaa55aa55`) in pla
 
 ## patch
 
-usage: `patch [-v] [-g] [-s] [-n] [-c] [-a <apn>] [-e <soc>] [-w <wheel>] [-f <fake_version>] [-m <model>] <mainware>`
+usage: `patch [-v] [-g] [-s] [-n] [-c] [-a <apn>] [-e <soc>] [-w <wheel>] [-f <fake_version>] [-m <model>] [-o <outfile>] <mainware>`
 
 This tool patches a modern VanMoof mainware file, so the region OFFROAD is not reset to region US during boot. The power assistance level can be configured to 5 again. When cycling through power assistance levels using the handle bar, the bike will cycle through power level 5 as well if region is OFFROAD.
 
-The file given on the command line is overwritten with the patched version of the file, so please make a backup of your mainware before using the tool.
+By default the file given on the command line is overwritten with the patched version of the file, so please make a backup of your mainware before using the tool, or pass `-o <outfile>` to write the patched image to a new file and leave the original untouched.
 
 ### Options:
 
 - `-v`: Be verbose
-- `-g`: Disable the GSM modem completely, SIM inserted or not
+- `-g`: Disable the GSM modem completely, SIM inserted or not (if set, the `-s`, `-n` and `-c` patches are not applied)
 - `-s`: Accept any SIM card (disable the ICCID check)
 - `-n`: Power the modem on even if no SIM is detected
 - `-c`: Do not flag an unreadable SIM as an error
+- `-o <outfile>`: Write the patched image to `<outfile>` instead of overwriting `<mainware>`
 - `-a <apn>`: Set the PDP-context APN (replaces `m2m.vanmoof.com`), max 17 characters
 - `-b <host>`: Set the HTTP backend host (replaces `bikecomm.vanmoof.com`), max 20 characters
 - `-u <host>`: Set the AssistNow/data host (replaces `ublox1.vanmoof.com`), max 18 characters
