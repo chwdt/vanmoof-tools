@@ -2,7 +2,7 @@
 
 The wire format of the VanMoof S3/X3 backoffice channel, as implemented
 by the CC2642R1F bleware (1.4.01 and 2.4.01 share the design; addresses
-below are 1.4.01). Tooling: `mkeymsg` (manual in mkeymsg.md).
+below are 1.4.01). Tooling: `mkeymsg` (manual in [mkeymsg.md](mkeymsg.md)).
 
 ## Framing
 

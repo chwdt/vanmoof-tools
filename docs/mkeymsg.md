@@ -4,7 +4,7 @@ Builds and decodes the VanMoof S3/X3 backoffice messages: the AES
 encrypted GATT channel on characteristic `0x5505` (service `0x5500`),
 the channel the bike uses for key and credential provisioning. Build it
 with `make mkeymsg`. The wire format itself is documented in
-mkeymsg-protocol.md; this file is about how to drive the tool.
+[mkeymsg-protocol.md](mkeymsg-protocol.md); this file is about how to drive the tool.
 
 Every example in this manual uses the demo key
 `000102030405060708090a0b0c0d0e0f` so each one can be re-run and
@@ -109,7 +109,7 @@ arguments in this wire order:
 | :-- | :-- |
 | 0..15 | credential secret (16 bytes, becomes the record's key material) |
 | 16..19 | key id, big endian (the word a client later claims in the 0x5502 handshake) |
-| 20..23 | permission mask, big endian (see the bit table in mkeymsg-protocol.md) |
+| 20..23 | permission mask, big endian (see the bit table in [mkeymsg-protocol.md](mkeymsg-protocol.md)) |
 
 The bike stores the key id and mask words byte reversed and stamps its
 own "UKEY" record tag. If a record with the same key id exists it is
