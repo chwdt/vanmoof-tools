@@ -15,3 +15,5 @@ keys2
 *.cbor
 *.elf
 mkeymsg
+/bin/
+/obj/
