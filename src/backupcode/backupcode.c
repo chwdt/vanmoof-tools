@@ -5,8 +5,9 @@
  *
  * Purpose: recovery for a bike whose BLE chip has died. The backup code is
  * normally programmed over Bluetooth (CMD_BLE_SECURITY_BACKUP_CODE); with a
- * dead BLE chip there is no way to (re)set it, so a locked bike can no longer
- * be unlocked at the handlebar. This payload sets a known code directly.
+ * dead BLE chip there is no way to (re)set it, so a locked bike can no
+ * longer be unlocked at the handlebar. This payload sets a known code
+ * directly.
  *
  * This is NOT a protection bypass. Uploading it requires opening the bike and
  * driving the smart controller's serial bootloader -- the same physical access
@@ -64,9 +65,10 @@
  * well under a second, and the independent watchdog is reloaded across it.
  */
 
-typedef unsigned char  uint8_t;
-typedef unsigned short uint16_t;
-typedef unsigned int   uint32_t;
+#include "util.h"
+#include "config.h"
+#include "flash.h"
+#include "uart.h"
 
 /* The unlock code to store: the decimal handlebar combination, 0..999
  * (stored value == d0 + d1*10 + d2*100, i.e. just the number). */
@@ -80,180 +82,9 @@ typedef unsigned int   uint32_t;
 #warning "BACKUP_CODE 255 (0x00FF) is the firmware's 'code not set' sentinel"
 #endif
 
-/* --- config banks (their own 16 KB sectors on the STM32F413) --------------- */
-#define CONFIG_BANK_A   0x08008000u   /* flash sector 2 */
-#define CONFIG_BANK_B   0x0800C000u   /* flash sector 3 */
-#define CONFIG_SECTOR_A 2u
-#define CONFIG_SECTOR_B 3u
-#define RECORD_WORDS    0x34u         /* 0xD0 bytes: 0x33 data words + 1 CRC word */
-
-/* --- STM32F4 embedded-flash controller (RM0430) ---------------------------- */
-#define FLASH_KEYR (*(volatile uint32_t *)0x40023C04u)
-#define FLASH_SR   (*(volatile uint32_t *)0x40023C0Cu)
-#define FLASH_CR   (*(volatile uint32_t *)0x40023C10u)
-#define FLASH_KEY1 0x45670123u         /* CR unlock sequence, word 1 */
-#define FLASH_KEY2 0xCDEF89ABu         /* CR unlock sequence, word 2 */
-#define FLASH_SR_BSY   (1u << 16)
-#define FLASH_SR_ERR   0xF3u           /* EOP|OPERR|WRPERR|PGAERR|PGPERR|PGSERR */
-#define FLASH_CR_PG    (1u << 0)
-#define FLASH_CR_SER   (1u << 1)
-#define FLASH_CR_SNB   (0x1Fu << 3)    /* sector-number field */
-#define FLASH_CR_STRT  (1u << 16)
-#define FLASH_CR_PSIZE_X32 (0x2u << 8) /* 32-bit programming; needs Vdd >= 2.7 V */
-#define FLASH_CR_LOCK  (1u << 31)
-
-/* independent watchdog: reloading with 0xAAAA is a no-op when it is not
- * running, so it is safe to poke unconditionally while we work. */
-#define IWDG_KR (*(volatile uint32_t *)0x40003000u)
-#define IWDG_RELOAD 0xAAAAu
-
 /* system control block: AIRCR SYSRESETREQ -- reset the CPU back into muco-boot. */
 #define SCB_AIRCR (*(volatile uint32_t *)0xE000ED0Cu)
 #define SCB_AIRCR_SYSRESET 0x05FA0004u   /* VECTKEY 0x5FA | SYSRESETREQ (bit2) */
-
-/* USART1 -- muco-boot's console/YModem UART (the only USART its image
- * references). It is already clocked and configured (115200 8N1) when the
- * bootloader hands off to us, so we just push bytes; we never change the baud,
- * so output matches whatever terminal the operator uploaded from. */
-#define USART1_SR  (*(volatile uint32_t *)0x40011000u)
-#define USART1_DR  (*(volatile uint32_t *)0x40011004u)
-#define USART1_CR1 (*(volatile uint32_t *)0x4001100Cu)
-#define USART_SR_TXE  (1u << 7)
-#define USART_SR_TC   (1u << 6)
-#define USART_SR_RXNE (1u << 5)
-#define USART_CR1_UE (1u << 13)
-#define USART_CR1_TE (1u << 3)
-#define USART_CR1_RE (1u << 2)
-#define KEY_ESC 0x1B
-
-/*
- * MPEG-2 CRC-32 (poly 0x04C11DB7, init 0xFFFFFFFF, no reflection, over
- * little-endian 32-bit words) -- exactly the STM32 hardware CRC unit the
- * firmware uses, and the same algorithm as vanmoof-tools crc32.c
- * (crc32_calculate). Storing crc(0xFFFFFFFF, w, 0x33) in w[0x33] makes a fresh
- * CRC over all 0x34 words read 0, which is the loader's record check.
- */
-static uint32_t crc32_mpeg2(uint32_t crc, const volatile uint32_t *p, uint32_t words)
-{
-	uint32_t i, b;
-
-	for (i = 0; i < words; i++) {
-		crc ^= p[i];
-		for (b = 0; b < 32; b++) {
-			if (crc & 0x80000000u)
-				crc = (crc << 1) ^ 0x04C11DB7u;
-			else
-				crc <<= 1;
-		}
-	}
-	return crc;
-}
-
-static void flash_wait(void)
-{
-	while (FLASH_SR & FLASH_SR_BSY)
-		/* busy */;
-}
-
-static void flash_unlock(void)
-{
-	if (FLASH_CR & FLASH_CR_LOCK) {
-		FLASH_KEYR = FLASH_KEY1;
-		FLASH_KEYR = FLASH_KEY2;
-	}
-}
-
-static void flash_erase_sector(uint32_t sector)
-{
-	IWDG_KR = IWDG_RELOAD;
-	flash_wait();
-	FLASH_SR  = FLASH_SR_ERR;                       /* clear stale errors (w1c) */
-	FLASH_CR  = (FLASH_CR & ~FLASH_CR_SNB) | FLASH_CR_PSIZE_X32;
-	FLASH_CR |= FLASH_CR_SER | (sector << 3);       /* select sector to erase */
-	FLASH_CR |= FLASH_CR_STRT;                       /* start */
-	flash_wait();
-	FLASH_CR &= ~(FLASH_CR_SER | FLASH_CR_SNB);
-	IWDG_KR = IWDG_RELOAD;
-}
-
-static void flash_program_words(uint32_t addr, const uint32_t *w, uint32_t words)
-{
-	uint32_t i;
-
-	flash_wait();
-	FLASH_SR  = FLASH_SR_ERR;
-	FLASH_CR  = (FLASH_CR & ~0x300u) | FLASH_CR_PSIZE_X32;
-	FLASH_CR |= FLASH_CR_PG;
-	for (i = 0; i < words; i++) {
-		*(volatile uint32_t *)(addr + i * 4) = w[i];   /* the store programs the word */
-		flash_wait();
-	}
-	FLASH_CR &= ~FLASH_CR_PG;
-	IWDG_KR = IWDG_RELOAD;
-}
-
-/* A config bank is valid iff the MPEG-2 CRC over all 0x34 words is 0. */
-static int bank_valid(uint32_t bank)
-{
-	return crc32_mpeg2(0xFFFFFFFFu, (const volatile uint32_t *)bank, RECORD_WORDS) == 0;
-}
-
-/* The dual banks are meant to be identical copies -- return 1 if any of the
- * 0x34 record words differ between them. */
-static int banks_differ(uint32_t a, uint32_t b)
-{
-	const volatile uint32_t *pa = (const volatile uint32_t *)a;
-	const volatile uint32_t *pb = (const volatile uint32_t *)b;
-	uint32_t i;
-
-	for (i = 0; i < RECORD_WORDS; i++)
-		if (pa[i] != pb[i])
-			return 1;
-	return 0;
-}
-
-/* --- status output on muco-boot's console UART ---------------------------- */
-
-static void uart_putc(char c)
-{
-	/* Bounded TXE wait: on the live bootloader UART this spins only a few
-	 * thousand cycles per byte; if the UART were somehow disabled it gives
-	 * up instead of hanging the halt. */
-	uint32_t guard = 0x100000u;
-
-	while (!(USART1_SR & USART_SR_TXE) && guard)
-		guard--;
-	USART1_DR = (uint8_t)c;
-}
-
-static void uart_puts(const char *s)
-{
-	while (*s)
-		uart_putc(*s++);
-}
-
-static void uart_put_u16(uint16_t v)
-{
-	char buf[6];
-	int  n = 0;
-
-	do {
-		buf[n++] = (char)('0' + (v % 10u));
-		v /= 10u;
-	} while (v);
-	while (n)
-		uart_putc(buf[--n]);
-}
-
-/* Wait for the last byte to fully leave the shift register (TC) so a reset
- * right after doesn't truncate the message. Bounded: a dead UART can't block. */
-static void uart_flush(void)
-{
-	uint32_t guard = 0x400000u;
-
-	while (!(USART1_SR & USART_SR_TC) && guard)
-		guard--;
-}
 
 void reset_handler(void)
 {

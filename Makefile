@@ -71,6 +71,27 @@ bin/ble-merge: $(BMOBJS)
 
 ble-merge: bin/ble-merge
 
+# backupcode: ARM bare-metal mainware-slot payload, so this block uses the
+# cross toolchain and its own linker script (src/backupcode/backupcode.ld).
+# BACKUP_CODE is the decimal handlebar code baked into the image.
+BCSRC  = src/backupcode
+BCOBJS = $(sort $(patsubst $(BCSRC)/%.c,obj/backupcode/%.o,$(wildcard $(BCSRC)/*.c)))
+
+obj/backupcode/%.o: $(BCSRC)/%.c $(wildcard $(BCSRC)/*.h) | check-arm
+	@mkdir -p $(@D)
+	$(ARM_CC) $(ARM_FLAGS) -DBACKUP_CODE=$(BACKUP_CODE) -c $< -o $@
+
+bin/backupcode.elf: $(BCOBJS) $(BCSRC)/backupcode.ld
+	@mkdir -p $(@D)
+	$(ARM_LD) -T $(BCSRC)/backupcode.ld -o $@ $(BCOBJS)
+
+bin/backupcode.bin: bin/backupcode.elf crc32
+	@mkdir -p $(@D)
+	$(ARM_OBJCOPY) -O binary $< $@
+	$(STAMP) $@
+
+backupcode.bin: bin/backupcode.bin
+
 pack.o: pack.c pack.h ware.h endian_compat.h
 unpack.o: unpack.c pack.h ware.h endian_compat.h
 crc32.o: crc32.c ware.h endian_compat.h
