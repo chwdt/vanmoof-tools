@@ -907,9 +907,37 @@ C0 01 05 79 E2 B2 C0                                    MCU -> BLE ACK 79
 The MCU handles both packet streams from the BLE and the Motor MCU inside the same packet handler, so the offsets/function codes of the BLE and the Motor need to be disjunct.
 
 
+## mkeymsg
+
+usage: `mkeymsg <command> [options] <args>`
+
+Compiles and decompiles the encrypted backoffice messages of BLE
+characteristic `0x5505`: it builds a message from a spec, encrypts and
+frames it, and in the other direction decrypts captured fragments,
+verifies the embedded Modbus CRC and prints every field, the status
+reply included. The key comes from `-k <hex>`, an SPI-flash dump
+(`-d`, slot 0x7E with CRC verification and MAC-default fallback) or a
+MAC address (`-m`); `mkeymsg key` prints what would be used.
+
+```
+mkeymsg key -d dump.bin
+mkeymsg encode -q -d dump.bin heartbeat     # one hex line per GATT write
+mkeymsg encode -k $KEY write:<48 hex>        # provision a credential record
+mkeymsg decode -k $KEY "W4..."              # fragments, hex or base64
+mkeymsg reply 000000440000000300
+```
+
+`encode` accepts the specs `heartbeat`, `setmkey:`, `write:`,
+`delkey:`, `fwdasync:`, `erase`, `bulk:`, `fwdsync:` and `raw:`. The
+full manual with every spec and verified examples lives in
+[docs/mkeymsg.md](docs/mkeymsg.md); the wire format, the key ids and
+the permission bits in [docs/mkeymsg-protocol.md](docs/mkeymsg-protocol.md).
+
 ## BLE service `6acc5505-e631-4069-944d-b8ca7598ad50`
 
 The bluetooth service `@5505` contains backoffice messages, these are used to configure UKEYs or MKEYs on the bike, for example for bike sharing or workshop access. These messages are encrypted using the bikes MKEY. The messages are prefixed with a two byte nonce, the byte `0x01` and an offset byte. These 4 bytes are not encrypted. The message continues with n * 16 bytes MKEY encrypted data.
+
+The two "nonce" bytes are not random: they are the indicate-confirm sequence number that the central GATT write dispatcher checks against the pending indication and strips before the backoffice handler runs (bleware 2.4.01, `xs3_gatt_process_write_event`, registry crypto flag bit 3). Only the `0x01` flag and the offset byte reach the backoffice fragment handler itself. `mkeymsg decode` recognises and strips the prefix, `mkeymsg encode` leaves it out because the sequence number only exists in the live connection state.
 
 | Nonce | Const 1 | Offset | Encrypted backoffice message |
 | :-- | :-- | :-- | :-- |
