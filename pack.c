@@ -131,13 +131,25 @@ main(int argc, char **argv)
 
 		switch (offset & 3) {
 			case 1:
-				write(out, "\0", 1);
+				n = write(out, "\0", 1);
+				if (n != 1) {
+					fprintf(stderr, "%s: write(1): %zd\n", progname, n);
+					exit(1);
+				}
 				offset++;
 			case 2:
-				write(out, "\0", 1);
+				n = write(out, "\0", 1);
+				if (n != 1) {
+					fprintf(stderr, "%s: write(1): %zd\n", progname, n);
+					exit(1);
+				}
 				offset++;
 			case 3:
-				write(out, "\0", 1);
+				n = write(out, "\0", 1);
+				if (n != 1) {
+					fprintf(stderr, "%s: write(1): %zd\n", progname, n);
+					exit(1);
+				}
 				offset++;
 		}
 	}

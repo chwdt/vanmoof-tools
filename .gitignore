@@ -13,6 +13,7 @@ keys2
 *.pak
 *.cbor
 *.elf
+*.plist
 mkeymsg
 /bin/
 /obj/

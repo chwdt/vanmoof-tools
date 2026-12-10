@@ -372,10 +372,13 @@ static int patch_mac_source(void *data, uint32_t start, uint32_t length, int ver
 {
 	uint32_t needle = htole32(FCFG1_MAC_BLE_0);
 	uint32_t replacement = htole32(CCFG_IEEE_BLE_0);
-	uint32_t offset;
+	uint64_t offset;
 	int count = 0;
 
-	for (offset = (start + 3) & ~3u; offset + sizeof(needle) <= length; offset += 4) {
+	/* 64-bit arithmetic: start and length are untrusted header words, and
+	 * in 32 bits (start + 3) or (offset + 4) can wrap the loop bound. */
+	for (offset = ((uint64_t)start + 3) & ~(uint64_t)3;
+	     offset + sizeof(needle) <= (uint64_t)length; offset += 4) {
 		uint32_t word;
 
 		memcpy(&word, (uint8_t *)data + offset, sizeof(word));
@@ -386,8 +389,8 @@ static int patch_mac_source(void *data, uint32_t start, uint32_t length, int ver
 		count++;
 
 		if (verbose) {
-			printf("%s: apply \"mac source\": @0x%08x: 0x%08x -> 0x%08x\n",
-				progname, offset, FCFG1_MAC_BLE_0, CCFG_IEEE_BLE_0);
+			printf("%s: apply \"mac source\": @0x%08llx: 0x%08x -> 0x%08x\n",
+				progname, (unsigned long long)offset, FCFG1_MAC_BLE_0, CCFG_IEEE_BLE_0);
 		}
 	}
 
@@ -433,7 +436,10 @@ static void fixup_headers(ble_ware_t *ble_ware, void *data, size_t size, size_t 
 	ble_ware_seg_t seg;
 	size_t offset = le32toh(ble_ware->hdr_len);
 
-	while (offset < size + add_len) {
+	/* Include the descriptor in the loop bound so the final entry can never
+	 * be read past the end of the mapping, and never take a zero-length
+	 * step: that would walk the same offset forever. */
+	while (offset + sizeof(seg) <= size + add_len) {
 		memcpy(&seg, data + offset, sizeof(ble_ware_seg_t));
 		printf("%s: BLE ware seg type 0x%02x\n", filename, seg.seg_type);
 		printf("%s: BLE ware seg len 0x%08x\n", filename, le32toh(seg.seg_len));
@@ -446,6 +452,9 @@ static void fixup_headers(ble_ware_t *ble_ware, void *data, size_t size, size_t 
 			seg.seg_type = BLE_SEG_TYPE_NONCONTIGUOUS;
 			memcpy(data + offset, &seg, sizeof(ble_ware_seg_t));
 		}
+
+		if (le32toh(seg.seg_len) == 0)
+			break;
 
 		offset += le32toh(seg.seg_len);
 	}
@@ -516,6 +525,14 @@ int main(int argc, char** argv)
 		exit(1);
 	}
 
+	/* Everything below reads at least a full ware header; a shorter file
+	 * would read past the end of the mapping (SIGBUS). */
+	if (st.st_size < (off_t)sizeof(ble_ware_t)) {
+		fprintf(stderr, "%s: %s: %llu bytes, shorter than a BLE ware header (0x%zx bytes)\n",
+			progname, filename, (unsigned long long)st.st_size, sizeof(ble_ware_t));
+		exit(1);
+	}
+
 	ble_ware_t ble_ware;
 	memcpy(&ble_ware, data, sizeof(ble_ware));
 
@@ -529,6 +546,11 @@ int main(int argc, char** argv)
 		if (length > st.st_size) {
 			printf("%s: BLE ware length 0x%08x extends beyond file size 0x%08llx\n",
 				filename, length, (unsigned long long)st.st_size);
+			exit(1);
+		}
+		if (length < sizeof(ble_ware)) {
+			printf("%s: BLE ware length 0x%08x shorter than the fixed ware header "
+				"0x%08zx - corrupt image\n", filename, length, sizeof(ble_ware));
 			exit(1);
 		}
 
@@ -563,7 +585,10 @@ int main(int argc, char** argv)
 			}
 
 			if (add_len) {
-				ftruncate(fd, st.st_size + add_len);
+				if (ftruncate(fd, st.st_size + add_len) < 0) {
+					fprintf(stderr, "%s: ftruncate(%s): %s\n", progname, filename, strerror(errno));
+					exit(1);
+				}
 			}
 			apply_patches(data, NULL, set, verbose);
 

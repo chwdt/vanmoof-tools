@@ -7,8 +7,10 @@
 /* Global program name, set by main(), used by error messages. */
 extern const char *progname;
 
-void     fatal(const char *fmt, ...);
-void     usage(void);
+/* fatal() and usage() exit(); marked noreturn so both the compiler and
+ * static analyzers know every call ends the program there. */
+void     fatal(const char *fmt, ...) __attribute__((noreturn));
+void     usage(void) __attribute__((noreturn));
 void    *xmalloc(size_t n);
 
 /* Input parsing: hex and base64, auto-detected; @file reads a file. */
