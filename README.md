@@ -346,7 +346,7 @@ Offset maps for the smart and BLE controllers live in
 - [BLE controller internal ROM](docs/offsets.md#offsets-in-ble-controller-internal-rom)
 - [BLE controller internal FLASH](docs/offsets.md#offsets-in-ble-controller-internal-flash)
 - [BLE controller internal SRAM](docs/offsets.md#offsets-in-ble-controller-internal-sram)
-- [bitmask](vanmoof_sx3_sound_bitmask.md)
+- [bitmask](docs/vanmoof_sx3_sound_bitmask.md)
 
 
 ## Internal communication
