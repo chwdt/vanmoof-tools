@@ -100,6 +100,8 @@ make
 
 The ARM cross-compiler is only required for the firmware targets (`patch-dump`, `ble-patch`, `backupcode`).
 
+All tools are found in the directory `./bin` after running `make`.
+
 ## unpack
 
 usage: `unpack [-l] [-h] [-d <dir>] <packfile>`
