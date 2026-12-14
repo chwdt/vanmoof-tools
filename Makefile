@@ -22,6 +22,7 @@ CROSS       ?= arm-none-eabi-
 ARM_CC      = $(CROSS)gcc
 ARM_LD      = $(CROSS)ld
 ARM_OBJCOPY = $(CROSS)objcopy
+ARM_NM      = $(CROSS)nm
 
 ARM_FLAGS = -Os -mthumb -mcpu=cortex-m4 -mfloat-abi=hard -mfpu=fpv4-sp-d16 \
 	-ffreestanding -fno-toplevel-reorder
@@ -158,8 +159,8 @@ $(BPTOBJ)/keys2.o: $(BPTSRC)/keys.c | check-arm
 
 obj/ble-patch/%.o: $(BPSRC)/%.c $(BPTOBJ)/keys1.hex $(BPTOBJ)/keys2.hex include/ware.h include/endian_compat.h
 	@mkdir -p $(@D)
-	$(eval SYSTEM_PUTCHAR1=$(shell $(CROSS)nm $(BPTOBJ)/keys1 | grep System_putchar | cut -d' ' -f1))
-	$(eval SYSTEM_PUTCHAR2=$(shell $(CROSS)nm $(BPTOBJ)/keys2 | grep System_putchar | cut -d' ' -f1))
+	$(eval SYSTEM_PUTCHAR1=$(shell $(ARM_NM) $(BPTOBJ)/keys1 | grep System_putchar | cut -d' ' -f1))
+	$(eval SYSTEM_PUTCHAR2=$(shell $(ARM_NM) $(BPTOBJ)/keys2 | grep System_putchar | cut -d' ' -f1))
 	$(CC) $(CFLAGS) -I$(BPTOBJ) -DSYSTEM_PUTCHAR1=0x$(SYSTEM_PUTCHAR1) -DSYSTEM_PUTCHAR2=0x$(SYSTEM_PUTCHAR2) -o $@ -c $<
 
 bin/ble-patch: $(BPOBJS)
