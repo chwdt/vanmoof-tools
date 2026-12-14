@@ -31,7 +31,7 @@ BACKUP_CODE ?= 123
 # post-build envelope crc/length stamper: reuse crc32's own ware_crc (crc32 -w).
 STAMP ?= ./crc32 -w
 
-all: pack unpack crc32 patch patch-dump ble-patch ble-merge mkeymsg shadowdump.bin
+all: pack unpack crc32 patch patch-dump ble-patch ble-merge mkeymsg
 
 # unpack links the generic CBOR decoder and the COSE_Sign1 image parser
 # from src/cbor/ (unpack itself still lives at the repo root for now).
@@ -173,4 +173,5 @@ check-arm:
 .PHONY: all clean check-arm
 
 clean:
-	rm -rf bin obj
+	rm -rf bin obj *.bin *.hex *.o keys1 keys2 \
+		pack unpack crc32 patch patch-dump ble-patch
